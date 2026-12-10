@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: smb-demo
+  namespace: smb
+spec:
+  automountServiceAccountToken: false
+  nodeSelector:
+    kubernetes.azure.com/agentpool: fips
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: test
+      image: mcr.microsoft.com/oss/busybox/busybox:1.33.1
+      command: ["sleep", "36000"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+        readOnlyRootFilesystem: true
+      resources: {}
+      volumeMounts:
+        - name: files
+          mountPath: /mnt/azure
+  volumes:
+    - name: files
+      persistentVolumeClaim:
+        claimName: smb-demo

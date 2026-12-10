@@ -1,8 +1,7 @@
 #requires -Version 7.4
 param(
     [ValidatePattern('^[a-z0-9]{4}$')][string]$suffix = 'q7m4',
-    [string]$location = 'centralus',
-    [string]$aksVersion = '1.36.6'
+    [string]$location = 'centralus'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +13,6 @@ $endpoint = 'pe-azurefiles'
 
 # check the tools and Azure sign-in
 Get-Command az, kubectl, kubelogin | Out-Null
-$subscription = az account show --query id -o tsv
 $userId = az ad signed-in-user show --query id -o tsv
 $storageSuffix = az cloud show --query suffixes.storageEndpoint -o tsv
 $zone = "privatelink.file.$storageSuffix"
@@ -23,22 +21,22 @@ $server = "$storage.file.$storageSuffix"
 # create the resource group and virtual network
 az group create -n $group -l $location
 
-$vnetId = "/subscriptions/$subscription/resourceGroups/$group/providers/Microsoft.Network/virtualNetworks/$vnet"
-$networkFile = New-TemporaryFile
-try {
-    (Get-Content -Raw .\network.json).Replace('__LOCATION__', $location) | Set-Content -LiteralPath $networkFile.FullName
-    az rest -m put -u "${vnetId}?api-version=2025-01-01" --body "@$($networkFile.FullName)"
-}
-finally { Remove-Item -LiteralPath $networkFile.FullName }
+# omit inline subnets so a rerun preserves existing subnets
+az network vnet create -g $group -n $vnet -l $location --address-prefixes 10.40.0.0/16
+az network vnet subnet create -g $group --vnet-name $vnet -n aks --address-prefixes 10.40.0.0/24 --default-outbound-access false
+az network vnet subnet create -g $group --vnet-name $vnet -n endpoints --address-prefixes 10.40.1.0/24 --private-endpoint-network-policies Disabled
 
-$subnetId = "$vnetId/subnets/aks"
+$subnetId = az network vnet subnet show -g $group --vnet-name $vnet -n aks --query id -o tsv
 
 # create the keyless SMB share
 $storageId = az storage account create -g $group -n $storage -l $location --sku Standard_LRS `
     --kind StorageV2 --public-network-access Disabled --allow-shared-key-access false `
     --enable-smb-oauth true --query id -o tsv
 
-# use the documented ARM payload without the CLI-injected empty NFS settings
+# exclude NTLMv2 to block storage account key mounts; managed identity only needs Kerberos to be allowed
+# see https://learn.microsoft.com/azure/storage/files/files-smb-protocol#smb-security-settings
+# az storage account file-service-properties update sent empty NFS settings and Azure returned InvalidXmlDocument
+# use az rest to send only the SMB security and share soft-delete settings to ARM
 az rest -m put -u "$storageId/fileServices/default?api-version=2025-06-01" --body '@.\smb-security.json'
 az storage share-rm create -g $group --storage-account $storage -n smb-demo -q 5 --enabled-protocols SMB
 
@@ -51,7 +49,7 @@ az network private-endpoint dns-zone-group create -g $group --endpoint-name $end
 $privateIp = az network private-dns record-set a show -g $group -z $zone -n $storage --query 'aRecords[0].ipv4Address' -o tsv
 
 # create the FIPS cluster
-az aks create -g $group -n $cluster -l $location -k $aksVersion -c 1 `
+az aks create -g $group -n $cluster -l $location -c 1 `
     --nodepool-name fips --node-vm-size Standard_D4s_v5 --os-sku Ubuntu2204 --enable-fips-image `
     --network-plugin azure --network-plugin-mode overlay --vnet-subnet-id $subnetId `
     --enable-managed-identity --enable-aad --enable-azure-rbac --disable-local-accounts `
@@ -77,25 +75,26 @@ do {
 if ($allowed -notcontains 'yes') { Write-Warning "AKS RBAC propagation not confirmed: $allowed" }
 
 # deploy the sample workload
-kubectl apply -f .\namespace.yaml
+kubectl apply -f .\k8s\namespace.yaml
 kubectl -n kube-system get daemonset csi-azurefile-node -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image'
-$manifest = (Get-Content -Raw .\smb-demo.yaml).
+$pv = (Get-Content -Raw .\k8s\pv.yaml).
     Replace('__GROUP__', $group).
     Replace('__STORAGE__', $storage).
     Replace('__SERVER__', $server)
 
-$manifest | kubectl -n smb-demo apply -f -
+$pv | kubectl apply -f -
+kubectl apply -f .\k8s\pvc.yaml -f .\k8s\pod.yaml
 
 # verify the private address, the FIPS kernel flag, and an actual Kerberos SMB mount
-kubectl -n smb-demo rollout status statefulset/smb-demo --timeout=10m
-kubectl -n smb-demo get pvc,pod -o wide
+kubectl -n smb wait --for=condition=Ready pod/smb-demo --timeout=10m
+kubectl -n smb get pvc,pod -o wide
 
-$fips = kubectl -n smb-demo exec smb-demo-0 -- cat /proc/sys/crypto/fips_enabled
-$dns = kubectl -n smb-demo exec smb-demo-0 -- nslookup -type=A "$server."
+$fips = kubectl -n smb exec smb-demo -- cat /proc/sys/crypto/fips_enabled
+$dns = kubectl -n smb exec smb-demo -- nslookup -type=A "$server."
 
 # test dns
 $dns
-$mount = kubectl -n smb-demo exec smb-demo-0 -- cat /proc/mounts | Select-String ' /mnt/azure cifs '
+$mount = kubectl -n smb exec smb-demo -- cat /proc/mounts | Select-String ' /mnt/azure cifs '
 
 # test mount
 $mount
@@ -106,13 +105,14 @@ $kerberosMount = $privateIp -and "$mount" -match ',sec=krb5,' -and "$mount" -mat
 
 # write a unique marker, replace the pod, and verify the data survived the remount
 $marker = "kerberos-smb-$([guid]::NewGuid())"
-$oldUid = kubectl -n smb-demo get pod smb-demo-0 -o 'jsonpath={.metadata.uid}'
-kubectl -n smb-demo exec smb-demo-0 -- sh -c "echo $marker > /mnt/azure/poc.txt"
+$oldUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
+kubectl -n smb exec smb-demo -- sh -c "echo $marker > /mnt/azure/poc.txt"
 
-kubectl -n smb-demo rollout restart statefulset/smb-demo
-kubectl -n smb-demo rollout status statefulset/smb-demo --timeout=10m
-$newUid = kubectl -n smb-demo get pod smb-demo-0 -o 'jsonpath={.metadata.uid}'
-$actual = kubectl -n smb-demo exec smb-demo-0 -- cat /mnt/azure/poc.txt
+kubectl -n smb delete pod smb-demo --timeout=2m
+kubectl apply -f .\k8s\pod.yaml
+kubectl -n smb wait --for=condition=Ready pod/smb-demo --timeout=10m
+$newUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
+$actual = kubectl -n smb exec smb-demo -- cat /mnt/azure/poc.txt
 $persisted = $oldUid -and $newUid -and $newUid -ne $oldUid -and $actual -eq $marker
 
 if ($fips -ne '1' -or -not ($privateDns -and $kerberosMount -and $persisted)) {

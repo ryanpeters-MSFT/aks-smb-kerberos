@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: smb-demo
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: smb
+    name: smb-demo
+  mountOptions: [dir_mode=0750, file_mode=0640, uid=1000, gid=1000, nosharesock]
+  csi:
+    driver: file.csi.azure.com
+    volumeHandle: "__GROUP__#__STORAGE__#smb-demo"
+    volumeAttributes:
+      resourceGroup: "__GROUP__"
+      storageAccount: "__STORAGE__"
+      shareName: smb-demo
+      server: "__SERVER__"
+      mountWithManagedIdentity: "true"
