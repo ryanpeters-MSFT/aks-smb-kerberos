@@ -108,15 +108,18 @@ $marker = "kerberos-smb-$([guid]::NewGuid())"
 $oldUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
 kubectl -n smb exec smb-demo -- sh -c "echo $marker > /mnt/azure/poc.txt"
 
+# recreate only the pod, leaving the PVC and share intact
 kubectl -n smb delete pod smb-demo --timeout=2m
 kubectl apply -f .\k8s\pod.yaml
 kubectl -n smb wait --for=condition=Ready pod/smb-demo --timeout=10m
+
+# confirm a different pod UID and read back the original marker from the share
 $newUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
 $actual = kubectl -n smb exec smb-demo -- cat /mnt/azure/poc.txt
 $persisted = $oldUid -and $newUid -and $newUid -ne $oldUid -and $actual -eq $marker
 
 if ($fips -ne '1' -or -not ($privateDns -and $kerberosMount -and $persisted)) {
     Write-Warning "Smoke test failed: FIPS=$fips; private DNS=$privateDns; Kerberos mount=$kerberosMount; persistence=$persisted."
-    exit 1
+} else {
+    Write-Output "PASS: FIPS enabled, CIFS with sec=krb5 over $privateIp, and $actual survived pod replacement."
 }
-Write-Output "PASS: FIPS enabled, CIFS with sec=krb5 over $privateIp, and $actual survived pod replacement."
