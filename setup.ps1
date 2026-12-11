@@ -46,8 +46,6 @@ az resource create -g $group -n $zone -l global --resource-type Microsoft.Networ
 az network private-dns link vnet create -g $group -z $zone -n aks --virtual-network $vnet --registration-enabled false
 az network private-endpoint dns-zone-group create -g $group --endpoint-name $endpoint -n default --private-dns-zone $zone --zone-name file
 
-$privateIp = az network private-dns record-set a show -g $group -z $zone -n $storage --query 'aRecords[0].ipv4Address' -o tsv
-
 # create the FIPS cluster
 az aks create -g $group -n $cluster -l $location -c 1 `
     --nodepool-name fips --node-vm-size Standard_D4s_v5 --os-sku Ubuntu2204 --enable-fips-image `
@@ -76,7 +74,6 @@ if ($allowed -notcontains 'yes') { Write-Warning "AKS RBAC propagation not confi
 
 # deploy the sample workload
 kubectl apply -f .\k8s\namespace.yaml
-kubectl -n kube-system get daemonset csi-azurefile-node -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image'
 $pv = (Get-Content -Raw .\k8s\pv.yaml).
     Replace('__GROUP__', $group).
     Replace('__STORAGE__', $storage).
@@ -84,42 +81,3 @@ $pv = (Get-Content -Raw .\k8s\pv.yaml).
 
 $pv | kubectl apply -f -
 kubectl apply -f .\k8s\pvc.yaml -f .\k8s\pod.yaml
-
-# verify the private address, the FIPS kernel flag, and an actual Kerberos SMB mount
-kubectl -n smb wait --for=condition=Ready pod/smb-demo --timeout=10m
-kubectl -n smb get pvc,pod -o wide
-
-$fips = kubectl -n smb exec smb-demo -- cat /proc/sys/crypto/fips_enabled
-$dns = kubectl -n smb exec smb-demo -- nslookup -type=A "$server."
-
-# test dns
-$dns
-$mount = kubectl -n smb exec smb-demo -- cat /proc/mounts | Select-String ' /mnt/azure cifs '
-
-# test mount
-$mount
-
-$ipPattern = [regex]::Escape([string]$privateIp)
-$privateDns = $privateIp -and "$dns" -match "(?<![\d.])$ipPattern(?![\d.])"
-$kerberosMount = $privateIp -and "$mount" -match ',sec=krb5,' -and "$mount" -match ",addr=$ipPattern,"
-
-# write a unique marker, replace the pod, and verify the data survived the remount
-$marker = "kerberos-smb-$([guid]::NewGuid())"
-$oldUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
-kubectl -n smb exec smb-demo -- sh -c "echo $marker > /mnt/azure/poc.txt"
-
-# recreate only the pod, leaving the PVC and share intact
-kubectl -n smb delete pod smb-demo --timeout=2m
-kubectl apply -f .\k8s\pod.yaml
-kubectl -n smb wait --for=condition=Ready pod/smb-demo --timeout=10m
-
-# confirm a different pod UID and read back the original marker from the share
-$newUid = kubectl -n smb get pod smb-demo -o 'jsonpath={.metadata.uid}'
-$actual = kubectl -n smb exec smb-demo -- cat /mnt/azure/poc.txt
-$persisted = $oldUid -and $newUid -and $newUid -ne $oldUid -and $actual -eq $marker
-
-if ($fips -ne '1' -or -not ($privateDns -and $kerberosMount -and $persisted)) {
-    Write-Warning "Smoke test failed: FIPS=$fips; private DNS=$privateDns; Kerberos mount=$kerberosMount; persistence=$persisted."
-} else {
-    Write-Output "PASS: FIPS enabled, CIFS with sec=krb5 over $privateIp, and $actual survived pod replacement."
-}

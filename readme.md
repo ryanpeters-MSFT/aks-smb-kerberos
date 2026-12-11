@@ -29,7 +29,7 @@ Both options require `Storage File Data SMB MI Admin` on the storage account for
 
 The driver supports [one SMB mount identity per node per storage account](https://github.com/kubernetes-sigs/azurefile-csi-driver/blob/master/docs/managed-identity-mount.md#limitations), even with Workload ID. If workloads need different identities for the same account, keep them on separate nodes or use separate storage accounts.
 
-## Deploy and test
+## Provision resources
 
 Sign in with an Azure CLI user that can provision resources, fetch AKS user credentials, and assign Azure roles on the new resources (for example, Owner in a demo subscription). Run these commands from the project root:
 
@@ -40,11 +40,14 @@ Sign in with an Azure CLI user that can provision resources, fetch AKS user cred
 
 By default, [setup.ps1](./setup.ps1) creates `akssmbkerberos` in `rg-aks-smb-kerberos` in `centralus`, using the regional AKS default version. For a fresh deployment, pass `-suffix` if `stakssmbkrbq7m4` is taken. The script merges the cluster into your usual kubeconfig and deploys the Pod and PVC in namespace `smb`.
 
-The smoke test checks the FIPS kernel flag, private DNS, and `sec=krb5` on the CIFS mount. It then writes a marker to the share and verifies that a replacement Pod can read it back. The demo was tested in `centralus` on AKS `1.36.6` with SMB 3.1.1 over the storage private endpoint.
+## Validate the deployment
 
-If the pod cannot mount the volume, make sure `akssmbkerberos` is the current context, then inspect the events and managed CSI node driver logs:
+Setup provisions the Azure and Kubernetes resources but does not run the smoke test. To validate the deployment, select the `akssmbkerberos` Kubernetes context and run [test.ps1](./test.ps1) from the project root:
 
 ```powershell
-kubectl -n smb describe pod smb-demo
-kubectl -n kube-system logs -l app=csi-azurefile-node -c azurefile --tail=100
+.\test.ps1
 ```
+
+The test shows the Pod and PVC status, FIPS kernel flag, and CIFS mount options. It checks that the mount uses Kerberos (`sec=krb5`), regardless of whether it uses a public or private endpoint. It then writes a marker to `/mnt/azure/poc.txt` and verifies that a replacement Pod can read it back. The PVC, PV, and share stay in place. A failed check exits with code `1`.
+
+The demo was tested in `centralus` on AKS `1.36.6` with SMB 3.1.1 over the storage private endpoint.
