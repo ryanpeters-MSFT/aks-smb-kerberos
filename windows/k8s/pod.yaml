@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: smb-win
+  namespace: smb-win
+spec:
+  os:
+    name: windows
+  nodeSelector:
+    kubernetes.io/os: windows
+    kubernetes.azure.com/agentpool: winfip
+  securityContext:
+    windowsOptions:
+      gmsaCredentialSpecName: smb-win
+      runAsUserName: 'NT AUTHORITY\NETWORK SERVICE'
+  containers:
+    - name: app
+      image: mcr.microsoft.com/windows/servercore:ltsc2025
+      resources: {}
+      command: ["powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 36000"]
+      env:
+        - name: APP_DATA_PATH
+          value: '\\__STORAGE__.file.core.windows.net\smb-demo\app'

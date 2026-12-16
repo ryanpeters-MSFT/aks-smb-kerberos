@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: smb-win-gmsa
+  namespace: smb-win
+subjects:
+  - kind: ServiceAccount
+    name: default
+    namespace: smb-win
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: smb-win-gmsa

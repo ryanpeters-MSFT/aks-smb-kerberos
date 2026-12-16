@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "protocolSettings": {
+      "smb": {
+        "authenticationMethods": "Kerberos",
+        "kerberosTicketEncryption": "AES-256",
+        "versions": "SMB3.1.1",
+        "channelEncryption": "AES-128-GCM;AES-256-GCM"
+      }
+    }
+  }
+}

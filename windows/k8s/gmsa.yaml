@@ -1,0 +1,23 @@
+apiVersion: windows.k8s.io/v1
+kind: GMSACredentialSpec
+metadata:
+  name: smb-win
+credspec:
+  ActiveDirectoryConfig:
+    GroupManagedServiceAccounts:
+      - Name: smbapp
+        Scope: "__NETBIOS__"
+      - Name: smbapp
+        Scope: "__DOMAIN__"
+    HostAccountConfig:
+      PluginGUID: '{CCC2A336-D7F3-4818-A213-272B7924213E}'
+      PortableCcgVersion: "1"
+      PluginInput: "ObjectId=__KUBELET__;SecretUri=https://__VAULT__.vault.azure.net/secrets/GMSADomainUserCred"
+  CmsPlugins: [ActiveDirectory]
+  DomainJoinConfig:
+    DnsName: "__DOMAIN__"
+    DnsTreeName: "__DOMAIN__"
+    Guid: "__GUID__"
+    MachineAccountName: smbapp
+    NetBiosName: "__NETBIOS__"
+    Sid: "__SID__"
